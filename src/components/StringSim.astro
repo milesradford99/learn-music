@@ -1,0 +1,531 @@
+---
+interface Props {
+  id?: string;
+}
+
+const { id = 'string-sim-l01' } = Astro.props;
+---
+
+<section class="sim-box" data-string-sim id={id} aria-label="可拖动的弦交互模拟">
+  <div class="sim-head">
+    <p class="sim-prompt">
+      <strong>注意听：</strong>先点「拨响空弦」记住它的声音，再拖动橙点换一个位置，点「两根一起响」：两道声音是融成了一个，还是听得出是两个？
+    </p>
+  </div>
+
+  <div class="sim-canvas-wrap">
+    <canvas class="sim-canvas" width="680" height="190" aria-hidden="true"></canvas>
+  </div>
+
+  <div class="sim-slider-row">
+    <label for={`${id}-range`}>有效弦长</label>
+    <input
+      id={`${id}-range`}
+      class="music-slider"
+      type="range"
+      min="0.25"
+      max="1"
+      step="0.005"
+      value="1"
+      aria-valuetext="有效弦长 100%，220 赫兹，与空弦频率比 1.00 比 1"
+    />
+  </div>
+
+  <div class="sim-readout" aria-live="polite">
+    <div class="readout-item">
+      <span class="readout-label">有效弦长</span>
+      <strong class="readout-val" data-out="length">100% (全长)</strong>
+    </div>
+    <div class="readout-item">
+      <span class="readout-label">振动快慢</span>
+      <strong class="readout-val" data-out="freq">220 Hz</strong>
+    </div>
+    <div class="readout-item">
+      <span class="readout-label">与空弦频率比</span>
+      <strong class="readout-val" data-out="ratio">1.00 : 1</strong>
+    </div>
+  </div>
+
+  <p class="sim-status" data-out="status">1:1 —— 没按弦，和空弦是同一个音。</p>
+
+  <div class="sim-controls">
+    <button type="button" class="btn btn-primary" data-action="pluck">拨响当前弦</button>
+    <button type="button" class="btn" data-action="pluck-open">拨响空弦 (220 Hz)</button>
+    <button type="button" class="btn btn-teal" data-action="pluck-both">两根一起响</button>
+  </div>
+
+  <details class="sim-presets">
+    <summary>快捷位置（自己找到答案以后再用）</summary>
+    <div class="preset-row">
+      <button type="button" class="preset-btn" data-preset="1">全长 (1:1)</button>
+      <button type="button" class="preset-btn" data-preset="0.5">减半 (2:1)</button>
+      <button type="button" class="preset-btn" data-preset="0.49">比一半短一点点 (2.04:1)</button>
+      <button type="button" class="preset-btn" data-preset="0.25">四分之一 (4:1)</button>
+    </div>
+  </details>
+</section>
+
+<script>
+  const BASE_FREQ = 220; // A3 open string
+
+  function initStringSim(root: HTMLElement) {
+    const canvas = root.querySelector<HTMLCanvasElement>('.sim-canvas');
+    const slider = root.querySelector<HTMLInputElement>('input[type="range"]');
+    const outLength = root.querySelector<HTMLElement>('[data-out="length"]');
+    const outFreq = root.querySelector<HTMLElement>('[data-out="freq"]');
+    const outRatio = root.querySelector<HTMLElement>('[data-out="ratio"]');
+    const outStatus = root.querySelector<HTMLElement>('[data-out="status"]');
+    if (!canvas || !slider || !outLength || !outFreq || !outRatio || !outStatus) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let audioCtx: AudioContext | null = null;
+    let lengthRatio = parseFloat(slider.value) || 1;
+    let ampCurrent = 0;
+    let ampOpen = 0;
+    let phaseCurrent = 0;
+    let phaseOpen = 0;
+    let lastTime = performance.now();
+    let dragging = false;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    // Theme colours use light-dark(), which canvas can't parse from a custom property,
+    // so resolve each through a probe element's computed `color`.
+    const probe = document.createElement('span');
+    probe.hidden = true;
+    root.appendChild(probe);
+    function resolveColor(name: string, fallback: string): string {
+      probe.style.color = `var(${name}, ${fallback})`;
+      return getComputedStyle(probe).color || fallback;
+    }
+    let colors = { textMuted: '', border: '', accent: '', teal: '' };
+    function refreshColors() {
+      colors = {
+        textMuted: resolveColor('--text-muted', '#666'),
+        border: resolveColor('--border', '#ccc'),
+        accent: resolveColor('--accent', '#b84a27'),
+        teal: resolveColor('--teal', '#256355'),
+      };
+    }
+    refreshColors();
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshColors);
+
+    function ensureAudio(): AudioContext {
+      if (!audioCtx) {
+        const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        audioCtx = new AudioCtor();
+      }
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume();
+      }
+      return audioCtx;
+    }
+
+    function playPluck(freq: number, gainLevel = 0.28) {
+      const ac = ensureAudio();
+      const now = ac.currentTime;
+      const master = ac.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.linearRampToValueAtTime(gainLevel, now + 0.008);
+      master.gain.exponentialRampToValueAtTime(0.0008, now + 2.0);
+      master.connect(ac.destination);
+
+      const harmonics: Array<[number, number, number]> = [
+        [1, 1.0, 1.8],
+        [2, 0.45, 2.6],
+        [3, 0.22, 3.8],
+        [4, 0.1, 5.2],
+        [5, 0.05, 6.8],
+      ];
+
+      for (const [mult, weight, decay] of harmonics) {
+        if (freq * mult > ac.sampleRate * 0.45) continue;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq * mult, now);
+        g.gain.setValueAtTime(weight * 0.5, now);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + Math.min(2.0, 4.2 / decay));
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 2.05);
+      }
+    }
+
+    function formatLength(r: number): string {
+      const pct = Math.round(r * 100);
+      if (Math.abs(r - 1) < 0.008) return '100% (全长)';
+      if (Math.abs(r - 0.5) < 0.008) return '50% (1/2)';
+      if (Math.abs(r - 0.25) < 0.008) return '25% (1/4)';
+      return `${pct}%`;
+    }
+
+    function updateUI() {
+      const ratio = 1 / lengthRatio;
+      const freq = BASE_FREQ * ratio;
+
+      slider.value = lengthRatio.toFixed(3);
+      slider.style.setProperty('--attr-min', slider.min);
+      slider.style.setProperty('--attr-max', slider.max);
+      slider.style.setProperty('--control-value', slider.value);
+      slider.setAttribute(
+        'aria-valuetext',
+        `有效弦长 ${Math.round(lengthRatio * 100)}%，${Math.round(freq)} 赫兹，与空弦频率比 ${ratio.toFixed(2)} 比 1`
+      );
+
+      outLength.textContent = formatLength(lengthRatio);
+      outFreq.textContent = `${Math.round(freq)} Hz`;
+      outRatio.textContent = `${ratio.toFixed(2)} : 1`;
+
+      const isExact = (target: number) => Math.abs(ratio - target) < 0.005;
+      const isNear = (target: number) => Math.abs(ratio - target) < 0.03 * target;
+
+      outStatus.classList.remove('is-consonant', 'is-clash');
+      if (isExact(1)) {
+        outStatus.textContent = '1:1 —— 没按弦，和空弦是同一个音。';
+        outStatus.classList.add('is-consonant');
+      } else if (isExact(2)) {
+        outStatus.textContent = '刚好 2:1 —— 振动快了一倍。两根一起响，听起来像同一个音。';
+        outStatus.classList.add('is-consonant');
+      } else if (isExact(4)) {
+        outStatus.textContent = '刚好 4:1 —— 再减半一次，振动快了 4 倍，依然像同一个音。';
+        outStatus.classList.add('is-consonant');
+      } else if (isNear(2) || isNear(4) || isNear(1)) {
+        outStatus.textContent = `${ratio.toFixed(2)} : 1 —— 离整数倍只差一点点。两根一起响，听听有没有一抖一抖的晃动。`;
+        outStatus.classList.add('is-clash');
+      } else {
+        outStatus.textContent = `${ratio.toFixed(2)} : 1 —— 点「两根一起响」，和空弦比一比：融成一个音了吗？`;
+      }
+    }
+
+    function setLength(next: number, snap = false) {
+      let clamped = Math.max(0.25, Math.min(1, next));
+      if (snap) {
+        if (Math.abs(clamped - 0.5) < 0.004) clamped = 0.5;
+        else if (Math.abs(clamped - 0.25) < 0.004) clamped = 0.25;
+        else if (Math.abs(clamped - 1) < 0.004) clamped = 1;
+      }
+      lengthRatio = clamped;
+      updateUI();
+    }
+
+    function triggerCurrent() {
+      ampCurrent = 1;
+      playPluck(BASE_FREQ / lengthRatio, 0.3);
+    }
+
+    function triggerOpen() {
+      ampOpen = 1;
+      playPluck(BASE_FREQ, 0.3);
+    }
+
+    function triggerBoth() {
+      ampCurrent = 1;
+      ampOpen = 1;
+      playPluck(BASE_FREQ, 0.22);
+      playPluck(BASE_FREQ / lengthRatio, 0.22);
+    }
+
+    // Canvas geometry helpers
+    const padX = 36;
+    function getSpan(w: number) {
+      return { left: padX, right: w - padX, width: w - padX * 2 };
+    }
+
+    function pointerToLength(clientX: number): number {
+      const rect = canvas.getBoundingClientRect();
+      const x = ((clientX - rect.left) / rect.width) * canvas.width;
+      const { left, width } = getSpan(canvas.width);
+      return (x - left) / width;
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      canvas.setPointerCapture(e.pointerId);
+      setLength(pointerToLength(e.clientX), true);
+      triggerCurrent();
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      setLength(pointerToLength(e.clientX), true);
+    });
+
+    canvas.addEventListener('pointerup', (e) => {
+      if (!dragging) return;
+      dragging = false;
+      canvas.releasePointerCapture(e.pointerId);
+      triggerCurrent();
+    });
+
+    slider.addEventListener('input', () => {
+      setLength(parseFloat(slider.value), false);
+    });
+    slider.addEventListener('change', () => {
+      triggerCurrent();
+    });
+
+    root.querySelector('[data-action="pluck"]')?.addEventListener('click', triggerCurrent);
+    root.querySelector('[data-action="pluck-open"]')?.addEventListener('click', triggerOpen);
+    root.querySelector('[data-action="pluck-both"]')?.addEventListener('click', triggerBoth);
+
+    root.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = parseFloat(btn.dataset.preset || '0.5');
+        setLength(val, false);
+        triggerBoth();
+      });
+    });
+
+    function draw(now: number) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const { textMuted, border, accent, teal } = colors;
+
+      const w = canvas.width;
+      const h = canvas.height;
+      const { left, right, width } = getSpan(w);
+      const yOpen = 52;
+      const yCurr = 128;
+      const stopX = left + width * lengthRatio;
+
+      if (!reducedMotion.matches) {
+        ampOpen = Math.max(0, ampOpen - dt * 0.7);
+        ampCurrent = Math.max(0, ampCurrent - dt * 0.7);
+        phaseOpen += dt * 18;
+        phaseCurrent += dt * (18 / lengthRatio);
+      } else {
+        ampOpen = Math.max(0, ampOpen - dt * 1.2);
+        ampCurrent = Math.max(0, ampCurrent - dt * 1.2);
+      }
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Reference tick lines (1/4, 1/2, 1)
+      const marks: Array<[number, string]> = [
+        [0.25, '1/4'],
+        [0.5, '1/2'],
+        [0.75, '3/4'],
+        [1.0, '全长'],
+      ];
+      ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      for (const [m, label] of marks) {
+        const mx = left + width * m;
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(mx, 22);
+        ctx.lineTo(mx, h - 24);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = textMuted;
+        ctx.fillText(label, mx, h - 8);
+      }
+
+      // Nut & bridge posts
+      ctx.fillStyle = textMuted;
+      ctx.fillRect(left - 4, 24, 5, h - 52);
+      ctx.fillRect(right - 1, 24, 5, h - 52);
+
+      // Labels for strings
+      ctx.textAlign = 'left';
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.fillStyle = textMuted;
+      ctx.fillText('空弦（参考 220 Hz）', left + 8, yOpen - 18);
+      ctx.fillText('当前弦（拖动橙点改变长度）', left + 8, yCurr - 18);
+
+      // Draw open reference string
+      ctx.strokeStyle = teal;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      const openDisplacement = reducedMotion.matches ? 0 : Math.sin(phaseOpen) * ampOpen * 12;
+      for (let i = 0; i <= 80; i++) {
+        const t = i / 80;
+        const x = left + t * width;
+        const y = yOpen + Math.sin(t * Math.PI) * openDisplacement;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Draw muted portion of current string
+      if (stopX < right) {
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(stopX, yCurr);
+        ctx.lineTo(right, yCurr);
+        ctx.stroke();
+      }
+
+      // Draw vibrating portion of current string
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      const currDisplacement = reducedMotion.matches ? 0 : Math.sin(phaseCurrent) * ampCurrent * 14;
+      const activeW = stopX - left;
+      for (let i = 0; i <= 80; i++) {
+        const t = i / 80;
+        const x = left + t * activeW;
+        const y = yCurr + Math.sin(t * Math.PI) * currDisplacement;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Draw draggable finger stop
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(stopX, yCurr, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      requestAnimationFrame(draw);
+    }
+
+    updateUI();
+    requestAnimationFrame(draw);
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-string-sim]').forEach(initStringSim);
+</script>
+
+<style>
+  .sim-box {
+    margin-block: 1.5rem;
+    padding: 1.15rem 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .sim-prompt {
+    margin: 0 0 0.85rem;
+    font-size: 0.94rem;
+  }
+
+  .sim-canvas-wrap {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-muted);
+    overflow: hidden;
+    touch-action: none;
+  }
+
+  .sim-canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    cursor: ew-resize;
+  }
+
+  .sim-slider-row {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 0.85rem;
+    margin-block-start: 0.85rem;
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+
+  .sim-readout {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-block-start: 0.85rem;
+    padding: 0.75rem;
+    border-radius: 8px;
+    background: var(--surface-muted);
+  }
+
+  .readout-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .readout-label {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .readout-val {
+    font-family: var(--font-mono);
+    font-size: 1rem;
+  }
+
+  .sim-status {
+    margin: 0.75rem 0;
+    padding: 0.55rem 0.8rem;
+    border-radius: 8px;
+    font-size: 0.9rem;
+    background: var(--surface-muted);
+  }
+
+  .sim-status.is-consonant {
+    background: var(--teal-soft);
+    color: var(--teal);
+  }
+
+  .sim-status.is-clash {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .sim-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-block-start: 0.75rem;
+  }
+
+  .sim-presets {
+    margin-block-start: 0.85rem;
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid var(--border);
+  }
+
+  .sim-presets summary {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-block-start: 0.6rem;
+  }
+
+  .preset-btn {
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-muted);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.82rem;
+    cursor: pointer;
+  }
+
+  .preset-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  @media (max-width: 560px) {
+    .sim-readout {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

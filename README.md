@@ -8,7 +8,14 @@
 - 路线图（44 级，6 幕）：[docs/roadmap.md](docs/roadmap.md)
 
 ## 状态
-规划完成，正在写 v0.1（第一幕，8 级）。还没有可以读的课文。
+正在推进 v0.1（第一幕，8 级）。已完成网站脚手架、检查脚本与第 1 级「一根弦」垂直切片。
+
+## 本地运行
+```bash
+npm install
+npm run dev
+```
+生成离线音频：`npm run audio`（需要 Python 3 和 `ffmpeg`）。运行内容与规则检查：`npm run check`。构建静态站点：`npm run build`。页面冒烟检查：`npm run smoke`（先 build，首次需 `npx playwright install chromium`）。
 
 ## 需要什么
 一台电脑和一个浏览器（用 MIDI 键盘时需要 Chrome 或 Edge）。有 MIDI 键盘或带 USB 的电钢琴更好，没有也能学完前三幕。

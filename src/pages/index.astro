@@ -1,0 +1,135 @@
+---
+import { getCollection } from 'astro:content';
+import Layout from '../layouts/Layout.astro';
+
+const lessons = (await getCollection('lessons', ({ data }) => import.meta.env.DEV || !data.draft)).sort((a, b) => a.data.level - b.data.level);
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+
+<Layout title="learn-music · 从一根振动的弦开始">
+  <section class="hero">
+    <p class="kicker">中文 · 零基础 · 44 级 / 6 幕</p>
+    <h1>从一根振动的弦开始，写一首钢琴曲，做完一首流行歌</h1>
+    <p class="lead">
+      每一级从上一级解决不了的问题出发，用经典曲子的具体片段讲清当初的人卡在哪、怎么想出那个做法，再把它用在自己的作品上。
+    </p>
+    <p class="cta-row">
+      <a class="btn btn-primary" href={`${base}/lessons/l01/`}>从第 1 级开始：一根弦</a>
+    </p>
+  </section>
+
+  <section class="bones">
+    <h2>贯穿全程的四根“骨头”</h2>
+    <ol class="bone-list">
+      <li><strong>频率比决定协和</strong>：2:1 八度 → 3:2 五度 → 三和弦 → 混音分占频段。</li>
+      <li><strong>张力与解决</strong>：不协和走向协和，属和弦回到主和弦，副歌前的积累。</li>
+      <li><strong>重复与变化</strong>：动机的变形，《卡农》的固定低音，副歌的反复。</li>
+      <li><strong>各占各的位置</strong>：声部对位 → 和弦连接 → 编曲分配音域 → 混音分配频段与声像。</li>
+    </ol>
+  </section>
+
+  <section class="catalog">
+    <h2>已发布级别</h2>
+    <ul class="lesson-list">
+      {lessons.map((lesson) => (
+        <li class="lesson-card">
+          <a href={`${base}/lessons/${lesson.id}/`}>
+            <span class="lesson-num">第 {lesson.data.level} 级 · 幕{lesson.data.act}</span>
+            <strong>{lesson.data.title}</strong>
+            <span class="lesson-q">{lesson.data.question}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </section>
+</Layout>
+
+<style>
+  .hero {
+    padding-block-end: 2rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .kicker {
+    margin: 0 0 0.5rem;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  h1 {
+    font-family: var(--font-serif);
+    font-size: clamp(1.85rem, 4.5vw, 2.5rem);
+    line-height: 1.25;
+    margin: 0 0 1rem;
+  }
+
+  .lead {
+    font-size: 1.05rem;
+    color: var(--text-muted);
+    margin: 0 0 1.4rem;
+  }
+
+  .cta-row {
+    margin: 0;
+  }
+
+  .cta-row a {
+    text-decoration: none;
+  }
+
+  .bones,
+  .catalog {
+    margin-block-start: 2.25rem;
+  }
+
+  h2 {
+    font-family: var(--font-serif);
+    font-size: 1.3rem;
+    margin: 0 0 0.9rem;
+  }
+
+  .bone-list {
+    padding-inline-start: 1.3rem;
+    margin: 0;
+  }
+
+  .bone-list li + li {
+    margin-block-start: 0.45rem;
+  }
+
+  .lesson-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 0.85rem;
+  }
+
+  .lesson-card a {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 1rem 1.15rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    text-decoration: none;
+    color: var(--text);
+  }
+
+  .lesson-card a:hover {
+    border-color: var(--accent);
+  }
+
+  .lesson-num {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .lesson-q {
+    font-size: 0.92rem;
+    color: var(--text-muted);
+  }
+</style>

@@ -1,0 +1,37 @@
+---
+interface Props {
+  question: string;
+  answer: string;
+}
+
+const { question, answer } = Astro.props;
+---
+
+<div class="recall-card">
+  <p class="recall-q">{question}</p>
+  <details class="reveal-box">
+    <summary>核对答案</summary>
+    <div class="reveal-body">
+      <p>{answer}</p>
+    </div>
+  </details>
+</div>
+
+<style>
+  .recall-card {
+    margin-block: 1rem;
+    padding: 0.95rem 1.1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-muted);
+  }
+
+  .recall-q {
+    margin: 0 0 0.65rem;
+    font-weight: 600;
+  }
+
+  .recall-card :global(details.reveal-box) {
+    margin-block: 0;
+  }
+</style>

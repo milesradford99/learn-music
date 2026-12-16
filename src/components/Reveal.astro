@@ -1,0 +1,14 @@
+---
+interface Props {
+  label?: string;
+}
+
+const { label = '展开思路与答案' } = Astro.props;
+---
+
+<details class="reveal-box">
+  <summary>{label}</summary>
+  <div class="reveal-body">
+    <slot />
+  </div>
+</details>

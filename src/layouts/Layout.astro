@@ -1,0 +1,44 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  description?: string;
+}
+
+const { title, description = '从一根振动的弦开始，学到能写一首钢琴曲、做完一首流行歌。' } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const currentPath = Astro.url.pathname;
+---
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`} />
+    <title>{title}</title>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="site-brand" href={`${base}/`}>learn-music</a>
+        <nav class="site-nav" aria-label="主导航">
+          <a href={`${base}/`} aria-current={currentPath === `${base}/` || currentPath === `${base}` ? 'page' : undefined}>目录</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page-main">
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <span>代码 MIT · 课文、谱例与生成音频 CC BY 4.0</span>
+      </div>
+    </footer>
+  </body>
+</html>

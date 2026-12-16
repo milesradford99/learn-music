@@ -1,7 +1,13 @@
 # AGENTS.md
 
 中文音乐课程：零基础到钢琴曲和流行歌。范围、规则和验收检查：`SCOPE.md`；级别：`docs/roadmap.md`。
-还没有代码和课文；命令等搭好脚手架后补。
+
+## 常用命令
+- 本地开发：`npm run dev`
+- 生成离线音频：`npm run audio`（需要 Python 3 和 `ffmpeg`）
+- 内容与规则检查：`npm run check`
+- 构建静态站点：`npm run build`
+- 无头浏览器冒烟检查：`npm run smoke`（先 build；用本机已装的 Chromium 时设 `CHROMIUM_PATH`）。交互组件用到 Web MIDI 的，外层加 `data-midi`，不支持时显示的退路加 `data-midi-fallback`，脚本会检查。
 
 ## 规则
 - 课文只写课程内容：不写本系列怎么做的、不提技能或代理、不写"本文将""后面会""别担心"之类。
