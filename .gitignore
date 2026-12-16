@@ -1,0 +1,6 @@
+.claude/*.local.*
+.claude/settings.local.json
+.DS_Store
+node_modules/
+__pycache__/
+my-work/
