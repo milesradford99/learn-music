@@ -5,3 +5,7 @@ dist/
 *.log
 .env
 .env.*
+.claude/*.local.*
+.claude/settings.local.json
+__pycache__/
+my-work/

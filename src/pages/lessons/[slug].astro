@@ -3,7 +3,7 @@ import { getCollection, render } from 'astro:content';
 import Layout from '../../layouts/Layout.astro';
 
 export async function getStaticPaths() {
-  const lessons = await getCollection('lessons');
+  const lessons = await getCollection('lessons', ({ data }) => import.meta.env.DEV || !data.draft);
   return lessons.map((lesson) => ({
     params: { slug: lesson.id },
     props: { lesson },
@@ -12,7 +12,7 @@ export async function getStaticPaths() {
 
 const { lesson } = Astro.props;
 const { Content } = await render(lesson);
-const allLessons = (await getCollection('lessons')).sort((a, b) => a.data.level - b.data.level);
+const allLessons = (await getCollection('lessons', ({ data }) => import.meta.env.DEV || !data.draft)).sort((a, b) => a.data.level - b.data.level);
 const idx = allLessons.findIndex((item) => item.id === lesson.id);
 const prev = idx > 0 ? allLessons[idx - 1] : null;
 const next = idx >= 0 && idx < allLessons.length - 1 ? allLessons[idx + 1] : null;
@@ -28,9 +28,6 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
         {lesson.data.bones.map((bone) => (
           <span class="tag tag-bone">骨头：{bone}</span>
         ))}
-        {lesson.data.conceptsTaught.map((c) => (
-          <span class="tag">新概念：{c}</span>
-        ))}
       </div>
     </header>
 
@@ -38,9 +35,9 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       <Content />
     </div>
 
-    <aside class="takeaway-box" aria-label="带得走的思路">
-      <p class="takeaway-label">带得走的思路</p>
-      <p class="takeaway-text">{lesson.data.takeaway}</p>
+    <aside class="takeaway-box" aria-label="这一级新教的">
+      <p class="takeaway-label">这一级新教的</p>
+      <p class="takeaway-text">{lesson.data.conceptsTaught.join('；')}</p>
     </aside>
 
     <nav class="lesson-nav" aria-label="级别切换">

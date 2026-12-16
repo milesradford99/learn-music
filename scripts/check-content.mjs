@@ -12,6 +12,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const LESSONS_DIR = path.join(ROOT, 'src', 'content', 'lessons');
 const PUBLIC_DIR = path.join(ROOT, 'public');
+const COMPONENTS_DIR = path.join(ROOT, 'src', 'components');
+const AUDIO_SCRIPT = path.join(ROOT, 'scripts', 'render-audio.py');
 
 const REQUIRED_SECTIONS = [
   '1. 上一级解决不了的',
@@ -39,6 +41,7 @@ const FORBIDDEN_META_WORDS = [
   '恭喜',
   '你已经',
   '技能',
+  '下一级',
 ];
 
 /** Minimal YAML frontmatter parser for our known schema */
@@ -183,6 +186,12 @@ function checkLessonFile(filePath) {
     if (frag.status === 'ref' && frag.audio) {
       errors.push(`Reference-only fragment "${frag.id}" must not include audio`);
     }
+    if (frag.status === 'ref') {
+      const usedBy = new RegExp(`<[A-Z][A-Za-z]*[^>]*\\bfragment=["']${frag.id}["']`);
+      if (usedBy.test(body)) {
+        errors.push(`Reference-only fragment "${frag.id}" must not be attached to an audio or score component`);
+      }
+    }
     if (frag.audio) {
       const audioDiskPath = path.join(PUBLIC_DIR, frag.audio.replace(/^\//, ''));
       if (!fs.existsSync(audioDiskPath) || fs.statSync(audioDiskPath).size === 0) {
@@ -247,7 +256,33 @@ function main() {
     }
   }
 
-  let totalErrors = 0;
+  // Component text shown on lesson pages must also avoid meta-discourse words
+  const globalErrors = [];
+  for (const f of fs.readdirSync(COMPONENTS_DIR).filter((n) => n.endsWith('.astro'))) {
+    const text = fs.readFileSync(path.join(COMPONENTS_DIR, f), 'utf8');
+    for (const word of FORBIDDEN_META_WORDS) {
+      if (text.includes(word)) globalErrors.push(`src/components/${f}: forbidden meta-discourse word "${word}"`);
+    }
+  }
+
+  // Every audio file must be produced by the repo's render script (no outside recordings)
+  const audioScript = fs.readFileSync(AUDIO_SCRIPT, 'utf8');
+  const audioRoot = path.join(PUBLIC_DIR, 'audio');
+  const walk = (dir) =>
+    fs.existsSync(dir)
+      ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+          e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]
+        )
+      : [];
+  for (const file of walk(audioRoot)) {
+    const name = path.basename(file);
+    if (!audioScript.includes(`"${name}"`)) {
+      globalErrors.push(`${path.relative(ROOT, file)} is not produced by scripts/render-audio.py`);
+    }
+  }
+
+  let totalErrors = globalErrors.length;
+  for (const err of globalErrors) console.error(`FAIL  ${err}`);
   for (const res of results) {
     if (res.errors.length === 0) {
       console.log(`PASS  ${res.rel} (L${res.level}: ${res.data?.title ?? ''})`);

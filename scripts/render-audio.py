@@ -141,7 +141,7 @@ def build_l01_audio() -> None:
     ]
     save_mp3(mix_events(events_octave), l01_dir / "octave-220-440.mp3")
 
-    # Happy Birthday opening phrase (public domain, Hill sisters 1893)
+    # Happy Birthday, first two phrases (melody only; public domain, Hill sisters 1893)
     # In C major: G3 G3 A3 G3 C4 B3 | G3 G3 A3 G3 D4 C4
     # (start_beat, midi_note, dur_beats)
     hb_phrase = [
@@ -152,29 +152,39 @@ def build_l01_audio() -> None:
         (3.0, 60, 1.00),
         (4.0, 59, 1.90),
     ]
+    hb_two_phrases = hb_phrase + [
+        (6.0, 55, 0.70),
+        (6.75, 55, 0.25),
+        (7.0, 57, 1.00),
+        (8.0, 55, 1.00),
+        (9.0, 62, 1.00),
+        (10.0, 60, 1.90),
+    ]
     beat = 0.48
+    pass_beats = 12.8
 
     # 2. Happy Birthday: low voice -> high voice (+12 semitones, 2:1) -> both together
     events_hb = []
     # Pass 1: low register (male voice range)
-    for b, m, d in hb_phrase:
+    for b, m, d in hb_two_phrases:
         events_hb.append((0.15 + b * beat, midi_to_freq(m), d * beat * 0.95, 0.75))
     # Pass 2: high register (+1 octave, female voice range)
-    t2 = 0.15 + 6.8 * beat
-    for b, m, d in hb_phrase:
+    t2 = 0.15 + pass_beats * beat
+    for b, m, d in hb_two_phrases:
         events_hb.append((t2 + b * beat, midi_to_freq(m + 12), d * beat * 0.95, 0.75))
     # Pass 3: both registers together (2:1)
-    t3 = t2 + 6.8 * beat
-    for b, m, d in hb_phrase:
+    t3 = t2 + pass_beats * beat
+    print(f"happy-birthday-octave: pass 2 at {t2:.2f}s, pass 3 at {t3:.2f}s")
+    for b, m, d in hb_two_phrases:
         events_hb.append((t3 + b * beat, midi_to_freq(m), d * beat * 0.95, 0.65))
         events_hb.append((t3 + b * beat, midi_to_freq(m + 12), d * beat * 0.95, 0.65))
     save_mp3(mix_events(events_hb), l01_dir / "happy-birthday-octave.mp3")
 
-    # 3. "去掉它会怎样" - Without 2:1 (high voice shifted by ~1.84x instead of 2.0x)
+    # 3. "去掉它会怎样" - Without 2:1 (high voice slightly sharp: 2.04x instead of 2.0x)
     events_clash = []
     for b, m, d in hb_phrase:
         f_low = midi_to_freq(m)
-        f_off = f_low * 1.84  # clearly off-octave, creates roughness & two fighting melodies
+        f_off = f_low * 2.04  # just off the octave: audible beating against the low note's 2nd partial
         events_clash.append((0.15 + b * beat, f_low, d * beat * 0.95, 0.68))
         events_clash.append((0.15 + b * beat, f_off, d * beat * 0.95, 0.68))
     save_mp3(mix_events(events_clash), l01_dir / "without-octave-clash.mp3")

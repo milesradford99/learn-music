@@ -9,7 +9,7 @@ const { id = 'string-sim-l01' } = Astro.props;
 <section class="sim-box" data-string-sim id={id} aria-label="可拖动的弦交互模拟">
   <div class="sim-head">
     <p class="sim-prompt">
-      <strong>注意听：</strong>拖动弦上的按点到 <code>1/2</code>，点「两根一起响」；再把按点稍微偏开一点，重新听一次抖动感。
+      <strong>注意听：</strong>先点「拨响空弦」记住它的声音，再拖动橙点换一个位置，点「两根一起响」：两道声音是融成了一个，还是听得出是两个？
     </p>
   </div>
 
@@ -26,27 +26,27 @@ const { id = 'string-sim-l01' } = Astro.props;
       min="0.25"
       max="1"
       step="0.005"
-      value="0.5"
-      aria-valuetext="有效弦长 50%，440 赫兹，与空弦频率比 2.00 比 1"
+      value="1"
+      aria-valuetext="有效弦长 100%，220 赫兹，与空弦频率比 1.00 比 1"
     />
   </div>
 
   <div class="sim-readout" aria-live="polite">
     <div class="readout-item">
       <span class="readout-label">有效弦长</span>
-      <strong class="readout-val" data-out="length">50% (1/2)</strong>
+      <strong class="readout-val" data-out="length">100% (全长)</strong>
     </div>
     <div class="readout-item">
       <span class="readout-label">振动快慢</span>
-      <strong class="readout-val" data-out="freq">440 Hz</strong>
+      <strong class="readout-val" data-out="freq">220 Hz</strong>
     </div>
     <div class="readout-item">
       <span class="readout-label">与空弦频率比</span>
-      <strong class="readout-val" data-out="ratio">2.00 : 1</strong>
+      <strong class="readout-val" data-out="ratio">1.00 : 1</strong>
     </div>
   </div>
 
-  <p class="sim-status" data-out="status">刚好 2:1 —— 高低两道声音融成了一个音（高八度）。</p>
+  <p class="sim-status" data-out="status">1:1 —— 没按弦，和空弦是同一个音。</p>
 
   <div class="sim-controls">
     <button type="button" class="btn btn-primary" data-action="pluck">拨响当前弦</button>
@@ -54,13 +54,15 @@ const { id = 'string-sim-l01' } = Astro.props;
     <button type="button" class="btn btn-teal" data-action="pluck-both">两根一起响</button>
   </div>
 
-  <div class="sim-presets" aria-label="快捷位置">
-    <span class="presets-label">跳到位置：</span>
-    <button type="button" class="preset-btn" data-preset="1">全长 (1:1)</button>
-    <button type="button" class="preset-btn" data-preset="0.543">偏离一点 (1.84:1)</button>
-    <button type="button" class="preset-btn" data-preset="0.5">减半 (2:1 八度)</button>
-    <button type="button" class="preset-btn" data-preset="0.25">四分之一 (4:1)</button>
-  </div>
+  <details class="sim-presets">
+    <summary>快捷位置（自己找到答案以后再用）</summary>
+    <div class="preset-row">
+      <button type="button" class="preset-btn" data-preset="1">全长 (1:1)</button>
+      <button type="button" class="preset-btn" data-preset="0.5">减半 (2:1)</button>
+      <button type="button" class="preset-btn" data-preset="0.49">比一半短一点点 (2.04:1)</button>
+      <button type="button" class="preset-btn" data-preset="0.25">四分之一 (4:1)</button>
+    </div>
+  </details>
 </section>
 
 <script>
@@ -79,7 +81,7 @@ const { id = 'string-sim-l01' } = Astro.props;
     if (!ctx) return;
 
     let audioCtx: AudioContext | null = null;
-    let lengthRatio = parseFloat(slider.value) || 0.5;
+    let lengthRatio = parseFloat(slider.value) || 1;
     let ampCurrent = 0;
     let ampOpen = 0;
     let phaseCurrent = 0;
@@ -88,6 +90,27 @@ const { id = 'string-sim-l01' } = Astro.props;
     let dragging = false;
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    // Theme colours use light-dark(), which canvas can't parse from a custom property,
+    // so resolve each through a probe element's computed `color`.
+    const probe = document.createElement('span');
+    probe.hidden = true;
+    root.appendChild(probe);
+    function resolveColor(name: string, fallback: string): string {
+      probe.style.color = `var(${name}, ${fallback})`;
+      return getComputedStyle(probe).color || fallback;
+    }
+    let colors = { textMuted: '', border: '', accent: '', teal: '' };
+    function refreshColors() {
+      colors = {
+        textMuted: resolveColor('--text-muted', '#666'),
+        border: resolveColor('--border', '#ccc'),
+        accent: resolveColor('--accent', '#b84a27'),
+        teal: resolveColor('--teal', '#256355'),
+      };
+    }
+    refreshColors();
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshColors);
 
     function ensureAudio(): AudioContext {
       if (!audioCtx) {
@@ -157,32 +180,33 @@ const { id = 'string-sim-l01' } = Astro.props;
       outFreq.textContent = `${Math.round(freq)} Hz`;
       outRatio.textContent = `${ratio.toFixed(2)} : 1`;
 
-      const nearUnison = Math.abs(ratio - 1) < 0.02;
-      const nearOctave = Math.abs(ratio - 2) < 0.03;
-      const nearDoubleOctave = Math.abs(ratio - 4) < 0.06;
+      const isExact = (target: number) => Math.abs(ratio - target) < 0.005;
+      const isNear = (target: number) => Math.abs(ratio - target) < 0.03 * target;
 
       outStatus.classList.remove('is-consonant', 'is-clash');
-      if (nearUnison) {
+      if (isExact(1)) {
         outStatus.textContent = '1:1 —— 没按弦，和空弦是同一个音。';
         outStatus.classList.add('is-consonant');
-      } else if (nearOctave) {
-        outStatus.textContent = '刚好 2:1 —— 高低两道声音融成了一个音（高八度）。';
+      } else if (isExact(2)) {
+        outStatus.textContent = '刚好 2:1 —— 振动快了一倍。两根一起响，听起来像同一个音。';
         outStatus.classList.add('is-consonant');
-      } else if (nearDoubleOctave) {
-        outStatus.textContent = '刚好 4:1 —— 再减半一次，高了两个八度，依然融合。';
+      } else if (isExact(4)) {
+        outStatus.textContent = '刚好 4:1 —— 再减半一次，振动快了 4 倍，依然像同一个音。';
         outStatus.classList.add('is-consonant');
-      } else {
-        outStatus.textContent = '不是简单的倍频关系 —— 点「两根一起响」听听两道声音互相打架或抖动的感觉。';
+      } else if (isNear(2) || isNear(4) || isNear(1)) {
+        outStatus.textContent = `${ratio.toFixed(2)} : 1 —— 离整数倍只差一点点。两根一起响，听听有没有一抖一抖的晃动。`;
         outStatus.classList.add('is-clash');
+      } else {
+        outStatus.textContent = `${ratio.toFixed(2)} : 1 —— 点「两根一起响」，和空弦比一比：融成一个音了吗？`;
       }
     }
 
     function setLength(next: number, snap = false) {
       let clamped = Math.max(0.25, Math.min(1, next));
       if (snap) {
-        if (Math.abs(clamped - 0.5) < 0.015) clamped = 0.5;
-        else if (Math.abs(clamped - 0.25) < 0.015) clamped = 0.25;
-        else if (Math.abs(clamped - 1) < 0.015) clamped = 1;
+        if (Math.abs(clamped - 0.5) < 0.004) clamped = 0.5;
+        else if (Math.abs(clamped - 0.25) < 0.004) clamped = 0.25;
+        else if (Math.abs(clamped - 1) < 0.004) clamped = 1;
       }
       lengthRatio = clamped;
       updateUI();
@@ -260,11 +284,7 @@ const { id = 'string-sim-l01' } = Astro.props;
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
-      const styles = getComputedStyle(root);
-      const textMuted = styles.getPropertyValue('--text-muted').trim() || '#666';
-      const border = styles.getPropertyValue('--border').trim() || '#ccc';
-      const accent = styles.getPropertyValue('--accent').trim() || '#b84a27';
-      const teal = styles.getPropertyValue('--teal').trim() || '#256355';
+      const { textMuted, border, accent, teal } = colors;
 
       const w = canvas.width;
       const h = canvas.height;
@@ -289,6 +309,7 @@ const { id = 'string-sim-l01' } = Astro.props;
       const marks: Array<[number, string]> = [
         [0.25, '1/4'],
         [0.5, '1/2'],
+        [0.75, '3/4'],
         [1.0, '全长'],
       ];
       ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -468,18 +489,22 @@ const { id = 'string-sim-l01' } = Astro.props;
   }
 
   .sim-presets {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem;
     margin-block-start: 0.85rem;
     padding-block-start: 0.75rem;
     border-block-start: 1px solid var(--border);
   }
 
-  .presets-label {
+  .sim-presets summary {
     font-size: 0.82rem;
     color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-block-start: 0.6rem;
   }
 
   .preset-btn {

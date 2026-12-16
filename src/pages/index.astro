@@ -2,7 +2,7 @@
 import { getCollection } from 'astro:content';
 import Layout from '../layouts/Layout.astro';
 
-const lessons = (await getCollection('lessons')).sort((a, b) => a.data.level - b.data.level);
+const lessons = (await getCollection('lessons', ({ data }) => import.meta.env.DEV || !data.draft)).sort((a, b) => a.data.level - b.data.level);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 

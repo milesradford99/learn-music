@@ -26,7 +26,6 @@ const currentPath = Astro.url.pathname;
         <a class="site-brand" href={`${base}/`}>learn-music</a>
         <nav class="site-nav" aria-label="主导航">
           <a href={`${base}/`} aria-current={currentPath === `${base}/` || currentPath === `${base}` ? 'page' : undefined}>目录</a>
-          <a href={`${base}/lessons/l01/`} aria-current={currentPath.includes('/lessons/l01') ? 'page' : undefined}>第 1 级：一根弦</a>
         </nav>
       </div>
     </header>

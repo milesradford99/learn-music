@@ -5,6 +5,8 @@ interface Props {
   caption?: string;
   badge?: string;
   variant?: 'default' | 'contrast-bad' | 'contrast-good';
+  /** id of the lesson fragment this clip plays; `ref` fragments may not have one (checked) */
+  fragment?: string;
 }
 
 const { src, title, caption, badge, variant = 'default' } = Astro.props;
