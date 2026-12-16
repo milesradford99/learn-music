@@ -12,7 +12,8 @@
     "build": "astro build",
     "preview": "astro preview",
     "audio": "python3 scripts/render-audio.py",
-    "check": "node scripts/check-content.mjs"
+    "check": "node scripts/check-content.mjs",
+    "smoke": "node scripts/smoke.mjs"
   },
   "repository": {
     "type": "git",
@@ -29,5 +30,8 @@
   "dependencies": {
     "@astrojs/mdx": "^8.2.0",
     "astro": "^7.5.2"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
   }
 }

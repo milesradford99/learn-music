@@ -15,7 +15,7 @@
 npm install
 npm run dev
 ```
-生成离线音频：`npm run audio`（需要 Python 3 和 `ffmpeg`）。运行内容与规则检查：`npm run check`。构建静态站点：`npm run build`。
+生成离线音频：`npm run audio`（需要 Python 3 和 `ffmpeg`）。运行内容与规则检查：`npm run check`。构建静态站点：`npm run build`。页面冒烟检查：`npm run smoke`（先 build，首次需 `npx playwright install chromium`）。
 
 ## 需要什么
 一台电脑和一个浏览器（用 MIDI 键盘时需要 Chrome 或 Edge）。有 MIDI 键盘或带 USB 的电钢琴更好，没有也能学完前三幕。
