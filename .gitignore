@@ -1,6 +1,7 @@
-.claude/*.local.*
-.claude/settings.local.json
-.DS_Store
 node_modules/
-__pycache__/
-my-work/
+dist/
+.astro/
+.DS_Store
+*.log
+.env
+.env.*

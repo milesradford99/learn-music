@@ -1,0 +1,33 @@
+{
+  "name": "learn-music",
+  "version": "1.0.0",
+  "description": "从一根振动的弦开始，学到能写一首钢琴曲、做完一首流行歌。中文，零基础。",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "audio": "python3 scripts/render-audio.py",
+    "check": "node scripts/check-content.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/milesradford99/learn-music.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/milesradford99/learn-music/issues"
+  },
+  "homepage": "https://github.com/milesradford99/learn-music#readme",
+  "dependencies": {
+    "@astrojs/mdx": "^8.2.0",
+    "astro": "^7.5.2"
+  }
+}
