@@ -14,6 +14,7 @@ const LESSONS_DIR = path.join(ROOT, 'src', 'content', 'lessons');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const COMPONENTS_DIR = path.join(ROOT, 'src', 'components');
 const AUDIO_SCRIPT = path.join(ROOT, 'scripts', 'render-audio.py');
+const SCORES_DIR = path.join(ROOT, 'scores');
 
 const REQUIRED_SECTIONS = [
   '1. 上一级解决不了的',
@@ -186,6 +187,15 @@ function checkLessonFile(filePath) {
     if (frag.status === 'ref' && frag.audio) {
       errors.push(`Reference-only fragment "${frag.id}" must not include audio`);
     }
+    if (frag.status === 'ref' && frag.score) {
+      errors.push(`Reference-only fragment "${frag.id}" must not include a score`);
+    }
+    if (frag.score) {
+      const scorePath = path.join(ROOT, frag.score);
+      if (!scorePath.startsWith(SCORES_DIR + path.sep) || !fs.existsSync(scorePath)) {
+        errors.push(`Fragment "${frag.id}" score not found under scores/: ${frag.score}`);
+      }
+    }
     if (frag.status === 'ref') {
       const usedBy = new RegExp(`<[A-Z][A-Za-z]*[^>]*\\bfragment=["']${frag.id}["']`);
       if (usedBy.test(body)) {
@@ -267,6 +277,25 @@ function main() {
 
   // Every audio file must be produced by the repo's render script (no outside recordings)
   const audioScript = fs.readFileSync(AUDIO_SCRIPT, 'utf8');
+
+  // Every score source: our own engraving of a public-domain work, with composer and source edition,
+  // and rendered by the audio script (it parses them all with `render-audio.py --check`)
+  const walkScores = (dir) =>
+    fs.existsSync(dir)
+      ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+          e.isDirectory() ? walkScores(path.join(dir, e.name)) : e.name.endsWith('.abc') ? [path.join(dir, e.name)] : []
+        )
+      : [];
+  for (const file of walkScores(SCORES_DIR)) {
+    const rel = path.relative(ROOT, file);
+    const text = fs.readFileSync(file, 'utf8');
+    for (const field of ['X', 'T', 'C', 'S', 'M', 'L', 'Q', 'K']) {
+      if (!new RegExp(`^${field}:\\s*\\S`, 'm').test(text)) globalErrors.push(`${rel}: missing ${field}: header`);
+    }
+    if (!audioScript.includes(`"${path.basename(file)}"`)) {
+      globalErrors.push(`${rel} is not rendered by scripts/render-audio.py`);
+    }
+  }
   const audioRoot = path.join(PUBLIC_DIR, 'audio');
   const walk = (dir) =>
     fs.existsSync(dir)

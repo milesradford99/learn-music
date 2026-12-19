@@ -3,7 +3,7 @@
  * Headless-browser smoke test (SCOPE.md acceptance check 7).
  * Run after `npm run build`. Serves dist/ with a small static server, opens the index and every
  * non-draft lesson, and fails on console errors, failed requests, missing audio,
- * a broken string sim, or a Web MIDI widget without a fallback.
+ * a broken string sim, pulse clip or tap trainer, or a Web MIDI widget without a fallback.
  *
  * CHROMIUM_PATH: optional browser binary, for machines with a preinstalled Chromium.
  */
@@ -51,7 +51,18 @@ function startServer() {
       res.writeHead(404).end();
       return;
     }
-    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream' });
+    const type = TYPES[path.extname(file)] ?? 'application/octet-stream';
+    const size = fs.statSync(file).size;
+    // Byte ranges, as GitHub Pages serves them: browsers need them to seek in audio
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+    if (range) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      res.writeHead(206, { 'content-type': type, 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+      fs.createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, { 'content-type': type, 'accept-ranges': 'bytes', 'content-length': size });
     fs.createReadStream(file).pipe(res);
   });
   return new Promise((resolve) => server.listen(PORT, () => resolve(server)));
@@ -89,6 +100,38 @@ async function checkPage(browser, url, { noMidi = false } = {}) {
     const status = await sim.$eval('[data-out="status"]', (e) => e.textContent ?? '');
     if (!status.includes('2:1')) errors.push(`string sim at 1/2 should report 2:1, got "${status}"`);
     await sim.$eval('[data-action="pluck-both"]', (b) => b.click());
+  }
+
+  // Pulse clip: one light per beat in the timetable; seeking lights the right beat
+  for (const clip of await page.$$('[data-pulse-clip]')) {
+    const { dots, beats } = await clip.evaluate((el) => ({
+      dots: el.querySelectorAll('.pulse-dot').length,
+      beats: JSON.parse(el.getAttribute('data-beats') || '[]'),
+    }));
+    if (!beats.length || dots !== beats.length) errors.push(`pulse clip: ${dots} lights for ${beats.length} beats`);
+    const k = Math.min(9, beats.length - 1);
+    const shown = await clip.evaluate(async (el, t) => {
+      const audio = el.querySelector('audio');
+      if (audio.readyState < 1) await new Promise((r) => audio.addEventListener('loadedmetadata', r, { once: true }));
+      await new Promise((r) => {
+        audio.addEventListener('seeked', r, { once: true });
+        audio.currentTime = t;
+      });
+      return el.querySelector('[data-out="beat"]').textContent.trim();
+    }, beats[k] + 0.05);
+    if (shown !== `第 ${k + 1} 拍`) errors.push(`pulse clip at beat ${k + 1} shows "${shown}"`);
+  }
+
+  // Tap trainer: starts, takes taps from the pad and the space bar, stops cleanly
+  for (const tt of await page.$$('[data-tap-trainer]')) {
+    await tt.$eval('[data-action="start"]', (b) => b.click());
+    if (await tt.$eval('[data-action="tap"]', (b) => b.disabled)) errors.push('tap trainer: pad still disabled after start');
+    await page.waitForTimeout(600);
+    await tt.$eval('[data-action="tap"]', (b) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+    await page.keyboard.press('Space');
+    await tt.$eval('[data-action="stop"]', (b) => b.click());
+    const status = await tt.$eval('[data-out="status"]', (e) => e.textContent ?? '');
+    if (!status.includes('已停止')) errors.push(`tap trainer: unexpected status after stop "${status}"`);
   }
 
   // Web MIDI widgets ([data-midi]) must show [data-midi-fallback] where the API is missing (Safari)

@@ -3,16 +3,23 @@
 Deterministic offline audio renderer for learn-music.
 Generates MP3 files from pure mathematical synthesis (no external recordings).
 Requires: Python 3 standard library + ffmpeg.
+Usage: render-audio.py [l01 l02 ...]   render the named levels (default: all)
+       render-audio.py --check       parse every score, verify beat timetables (no ffmpeg)
 """
 
 from __future__ import annotations
 
+import json
 import math
 import struct
 import subprocess
+import sys
 import tempfile
 import wave
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import abcparse  # noqa: E402
 
 SAMPLE_RATE = 44100
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -199,8 +206,225 @@ def build_l01_audio() -> None:
     save_mp3(mix_events(events_blend), l01_dir / "with-octave-blend.mp3")
 
 
+# ---------------------------------------------------------------------------
+# Level 2: score-driven audio (scores/l02/*.abc -> mp3 + beat timetable)
+# ---------------------------------------------------------------------------
+
+SCORES_DIR = ROOT_DIR / "scores"
+
+
+class Mixer:
+    """Sums mono sample buffers placed at absolute times (seconds)."""
+
+    def __init__(self) -> None:
+        self.buf: list[float] = []
+
+    def add(self, start: float, samples: list[float], gain: float = 1.0) -> None:
+        offset = max(0, int(round(start * SAMPLE_RATE)))
+        end = offset + len(samples)
+        if end > len(self.buf):
+            self.buf.extend([0.0] * (end - len(self.buf)))
+        for i, s in enumerate(samples):
+            self.buf[offset + i] += s * gain
+
+    def render(self, tail: float = 0.6) -> list[float]:
+        out = self.buf + [0.0] * int(tail * SAMPLE_RATE)
+        peak = max((abs(x) for x in out), default=1.0)
+        if peak > 0.92:
+            scale = 0.92 / peak
+            out = [x * scale for x in out]
+        return out
+
+
+def render_click(sample_rate: int = SAMPLE_RATE) -> list[float]:
+    """Short wooden metronome tick; every tick is identical (no accents)."""
+    n = int(0.045 * sample_rate)
+    two_pi = 2.0 * math.pi
+    out = []
+    for i in range(n):
+        t = i / sample_rate
+        env = math.exp(-t * 95.0) * min(1.0, t / 0.0015)
+        out.append(0.55 * env * (math.sin(two_pi * 1760.0 * t) + 0.45 * math.sin(two_pi * 2650.0 * t)))
+    return out
+
+
+def _bandpass(samples: list[float], centre: float, q: float) -> list[float]:
+    """RBJ biquad band-pass (constant 0 dB peak gain)."""
+    w0 = 2.0 * math.pi * centre / SAMPLE_RATE
+    alpha = math.sin(w0) / (2.0 * q)
+    b0, b1, b2 = alpha, 0.0, -alpha
+    a0, a1, a2 = 1.0 + alpha, -2.0 * math.cos(w0), 1.0 - alpha
+    x1 = x2 = y1 = y2 = 0.0
+    out = []
+    for x in samples:
+        y = (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0
+        x2, x1, y2, y1 = x1, x, y1, y
+        out.append(y)
+    return out
+
+
+def render_crowd_clap(seed: int, people: int = 14) -> list[float]:
+    """Many hands clapping together, each a little early or late (deterministic)."""
+    import random
+
+    rng = random.Random(seed)
+    length = int(0.16 * SAMPLE_RATE)
+    out = [0.0] * length
+    for _ in range(people):
+        jitter = rng.uniform(0.0, 0.028)
+        start = int(jitter * SAMPLE_RATE)
+        n = int(0.05 * SAMPLE_RATE)
+        noise = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+        burst = _bandpass(noise, rng.uniform(1100.0, 2400.0), 1.1)
+        decay = rng.uniform(55.0, 85.0)
+        gain = rng.uniform(0.5, 1.0)
+        for i, s in enumerate(burst):
+            t = i / SAMPLE_RATE
+            env = math.exp(-t * decay) * min(1.0, t / 0.0008)
+            if start + i < length:
+                out[start + i] += s * env * gain
+    peak = max(abs(x) for x in out) or 1.0
+    return [x / peak * 0.5 for x in out]
+
+
+def tune_events(tune, beat_to_sec, octave: int = 0, velocity: float = 0.7):
+    """Piano events (start_sec, freq, dur_sec, vel) for a parsed tune.
+
+    beat_to_sec maps a position in beats (Q: unit) to seconds, so tempo can drift.
+    """
+    events = []
+    for n in tune.notes:
+        b0 = float(n.start / tune.beat_unit)
+        b1 = float((n.start + n.length) / tune.beat_unit)
+        start = beat_to_sec(b0)
+        if n.grace:
+            events.append((start, midi_to_freq(n.midi + 12 * octave), 0.07, velocity * 0.55))
+            continue
+        full = beat_to_sec(b1) - start
+        dur = full * (0.5 if n.staccato else 0.92)
+        vel = velocity * (1.25 if n.accent else 1.0)
+        events.append((start, midi_to_freq(n.midi + 12 * octave), dur, min(vel, 0.95)))
+    return events
+
+
+def add_piano(mixer: Mixer, events, offset: float = 0.0) -> None:
+    for start, freq, dur, vel in events:
+        mixer.add(offset + start, render_piano_note(freq, dur, vel))
+
+
+def steady(bpm: float):
+    return lambda beats: beats * 60.0 / bpm
+
+
+def accelerating(bpm_from: float, bpm_to: float, total_beats: float):
+    """Tempo rising linearly from bpm_from to bpm_to over total_beats."""
+    k = (bpm_to - bpm_from) / total_beats
+
+    def f(beats: float) -> float:
+        if abs(k) < 1e-9:
+            return beats * 60.0 / bpm_from
+        # t(b) = ∫ 60 / (bpm_from + k·x) dx
+        return 60.0 / k * math.log((bpm_from + k * beats) / bpm_from)
+
+    return f
+
+
+def beats_json(beat_times: list[float], bpm: float, duration: float) -> str:
+    data = {
+        "bpm": bpm,
+        "duration": round(duration, 3),
+        "beats": [round(t, 3) for t in beat_times],
+    }
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+LEAD_IN = 0.25  # seconds of silence before the first beat
+
+
+def l02_plan():
+    """Everything Level 2 renders: {file name: (kind, payload)}. Used by both render and --check."""
+    tune = abcparse.parse_file(SCORES_DIR / "l02" / "radetzky-theme.abc")
+    bpm = tune.bpm
+    n_beats = tune.beat_count()
+    pass_len = n_beats * 60.0 / bpm
+
+    # Section 8: the theme twice; second time the whole hall claps on every beat.
+    pulse_beats = [LEAD_IN + i * 60.0 / bpm for i in range(2 * n_beats)]
+    pulse_duration = LEAD_IN + 2 * pass_len
+    return tune, bpm, n_beats, pass_len, pulse_beats, pulse_duration
+
+
+def build_l02_audio() -> None:
+    l02 = AUDIO_DIR / "l02"
+    tune, bpm, n_beats, pass_len, pulse_beats, pulse_duration = l02_plan()
+    click = render_click()
+
+    # 1. Section 4: the same tick at 60 and then 120 beats per minute.
+    m = Mixer()
+    for i in range(8):
+        m.add(LEAD_IN + i * 1.0, click)
+    t2 = LEAD_IN + 8 * 1.0 + 1.0
+    for i in range(16):
+        m.add(t2 + i * 0.5, click)
+    print(f"metronome-60-120: 120 bpm starts at {t2:.2f}s")
+    save_mp3(m.render(), l02 / "metronome-60-120.mp3")
+
+    # 2. Section 8: Radetzky theme alone, then again with the crowd clapping every beat.
+    m = Mixer()
+    events = tune_events(tune, steady(bpm), velocity=0.72)
+    add_piano(m, events, LEAD_IN)
+    add_piano(m, events, LEAD_IN + pass_len)
+    for i in range(n_beats):
+        m.add(LEAD_IN + pass_len + i * 60.0 / bpm - 0.006, render_crowd_clap(seed=200 + i), gain=1.0)
+    print(f"radetzky-pulse: claps start at {LEAD_IN + pass_len:.2f}s")
+    save_mp3(m.render(), l02 / "radetzky-pulse.mp3")
+    (l02 / "radetzky-pulse.beats.json").write_text(beats_json(pulse_beats, bpm, pulse_duration), encoding="utf8")
+
+    # 3. Section 7, without a shared beat: low voice steady, high voice keeps speeding up.
+    m = Mixer()
+    add_piano(m, tune_events(tune, steady(bpm), octave=-1, velocity=0.62), LEAD_IN)
+    add_piano(m, tune_events(tune, accelerating(bpm, bpm * 1.25, n_beats), octave=0, velocity=0.62), LEAD_IN)
+    save_mp3(m.render(), l02 / "without-shared-beat.mp3")
+
+    # 4. Section 7, with a shared beat: both voices on the same tick.
+    m = Mixer()
+    add_piano(m, tune_events(tune, steady(bpm), octave=-1, velocity=0.62), LEAD_IN)
+    add_piano(m, tune_events(tune, steady(bpm), octave=0, velocity=0.62), LEAD_IN)
+    for i in range(n_beats):
+        m.add(LEAD_IN + i * 60.0 / bpm, click, gain=0.7)
+    save_mp3(m.render(), l02 / "with-shared-beat.mp3")
+
+
+def check_scores() -> int:
+    """Parse every score and confirm committed beat timetables match the scores (no ffmpeg needed)."""
+    failures = 0
+    for path in sorted(SCORES_DIR.rglob("*.abc")):
+        try:
+            tune = abcparse.parse_file(path)
+            if not tune.notes:
+                raise abcparse.AbcError("no notes")
+            print(f"PASS  {path.relative_to(ROOT_DIR)} ({len(tune.notes)} notes, {tune.beat_count()} beats)")
+        except (abcparse.AbcError, ValueError) as err:
+            failures += 1
+            print(f"FAIL  {path.relative_to(ROOT_DIR)}: {err}")
+    _, bpm, _, _, pulse_beats, pulse_duration = l02_plan()
+    expected = beats_json(pulse_beats, bpm, pulse_duration)
+    json_path = AUDIO_DIR / "l02" / "radetzky-pulse.beats.json"
+    if not json_path.exists() or json_path.read_text(encoding="utf8") != expected:
+        failures += 1
+        print(f"FAIL  {json_path.relative_to(ROOT_DIR)} is out of date: run `npm run audio -- l02`")
+    return failures
+
+
+BUILDERS = {"l01": build_l01_audio, "l02": build_l02_audio}
+
+
 def main() -> None:
-    build_l01_audio()
+    args = sys.argv[1:]
+    if args == ["--check"]:
+        sys.exit(1 if check_scores() else 0)
+    for name in args or list(BUILDERS):
+        BUILDERS[name]()
     print(f"Rendered audio assets into {AUDIO_DIR}")
 
 

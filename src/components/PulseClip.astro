@@ -1,0 +1,182 @@
+---
+/**
+ * An audio clip with one light per beat. The beat times come from the timetable that
+ * scripts/render-audio.py writes next to the mp3, from the same score source.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+interface Props {
+  src: string;
+  /** beat timetable written by scripts/render-audio.py, e.g. /audio/l02/x.beats.json */
+  beats: string;
+  title: string;
+  caption?: string;
+  badge?: string;
+  /** id of the lesson fragment this clip plays (`ref` fragments may not have one; checked) */
+  fragment?: string;
+  /** split the lights into labelled runs, e.g. [{ count: 36, label: '第一遍' }, …] */
+  groups?: { count: number; label: string }[];
+}
+
+const { src, beats, title, caption, badge, groups } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const resolvedSrc = `${base}${src}`;
+const table = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'public', beats), 'utf8')) as {
+  bpm: number;
+  beats: number[];
+};
+const runs = groups ?? [{ count: table.beats.length, label: '' }];
+let index = 0;
+const runDots = runs.map((run) => {
+  const dots = Array.from({ length: run.count }, () => index++);
+  return { label: run.label, dots };
+});
+---
+
+<figure class="audio-card pulse-clip" data-pulse-clip data-beats={JSON.stringify(table.beats)}>
+  <div class="audio-card-head">
+    <span class="audio-title">{title}</span>
+    {badge && <span class="audio-badge">{badge}</span>}
+  </div>
+  <audio controls preload="metadata" src={resolvedSrc}>
+    你的浏览器不支持音频播放，请<a href={resolvedSrc}>下载音频文件</a>。
+  </audio>
+  <div class="pulse-runs" aria-hidden="true">
+    {runDots.map((run) => (
+      <div class="pulse-run">
+        {run.label && <span class="pulse-run-label">{run.label}</span>}
+        <div class="pulse-dots" style={`--n: ${run.dots.length}`}>
+          {run.dots.map((i) => (
+            <span class="pulse-dot" data-i={i} />
+          ))}
+        </div>
+      </div>
+    ))}
+  </div>
+  <p class="pulse-readout">
+    每分钟 {Math.round(table.bpm)} 拍 · 共 {table.beats.length} 拍 · 现在：<strong data-out="beat">—</strong>
+  </p>
+  {caption && <figcaption class="audio-caption">{caption}</figcaption>}
+</figure>
+
+<script>
+  function initPulseClip(root: HTMLElement) {
+    const audio = root.querySelector('audio');
+    const out = root.querySelector<HTMLElement>('[data-out="beat"]');
+    const dots = Array.from(root.querySelectorAll<HTMLElement>('.pulse-dot'));
+    const beats: number[] = JSON.parse(root.dataset.beats || '[]');
+    if (!audio || !out || !dots.length) return;
+
+    let shown = -2;
+    let raf = 0;
+
+    function currentBeat(t: number): number {
+      // last beat at or before t (binary search)
+      let lo = 0;
+      let hi = beats.length - 1;
+      if (t < beats[0] - 0.02) return -1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (beats[mid] <= t + 0.02) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    }
+
+    function paint() {
+      const t = audio!.currentTime;
+      const i = currentBeat(t);
+      if (i !== shown) {
+        dots.forEach((d, k) => {
+          d.classList.toggle('is-past', k < i);
+          d.classList.toggle('is-now', k === i);
+        });
+        out!.textContent = i >= 0 ? `第 ${i + 1} 拍` : '—';
+        shown = i;
+      }
+      // the light flashes on the beat and fades over a quarter of the gap
+      const now = dots[i];
+      if (now) {
+        const gap = (beats[i + 1] ?? beats[i] + 0.5) - beats[i];
+        const age = Math.max(0, t - beats[i]) / gap;
+        now.style.setProperty('--flash', String(Math.max(0, 1 - age * 2.5)));
+      }
+      if (!audio!.paused) raf = requestAnimationFrame(paint);
+    }
+
+    audio.addEventListener('play', () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(paint);
+    });
+    audio.addEventListener('seeked', paint);
+    audio.addEventListener('timeupdate', () => {
+      if (audio.paused) paint();
+    });
+    audio.addEventListener('ended', () => {
+      cancelAnimationFrame(raf);
+    });
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-pulse-clip]').forEach(initPulseClip);
+</script>
+
+<style>
+  .pulse-runs {
+    display: grid;
+    gap: 0.55rem;
+    margin-block-start: 0.75rem;
+  }
+
+  .pulse-run-label {
+    display: block;
+    margin-block-end: 0.25rem;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  /* one run of beats stays on one line, so no grouping is suggested */
+  .pulse-dots {
+    display: grid;
+    grid-template-columns: repeat(var(--n), minmax(0, 0.8rem));
+    justify-content: space-between;
+    gap: 0.15rem;
+  }
+
+  .pulse-dot {
+    --flash: 0;
+    inline-size: 100%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    border: 1.5px solid var(--border);
+    background: var(--surface-muted);
+  }
+
+  .pulse-dot.is-past {
+    background: var(--teal-soft);
+    border-color: var(--teal);
+  }
+
+  .pulse-dot.is-now {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) calc(35% + var(--flash) * 65%), var(--surface));
+    transform: scale(calc(1 + var(--flash) * 0.35));
+  }
+
+  .pulse-readout {
+    margin: 0.6rem 0 0;
+    font-size: 0.86rem;
+    color: var(--text-muted);
+  }
+
+  .pulse-readout strong {
+    font-family: var(--font-mono);
+    color: var(--text);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot.is-now {
+      transform: none;
+    }
+  }
+</style>
