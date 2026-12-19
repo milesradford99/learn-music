@@ -4,8 +4,9 @@
 
 ## 常用命令
 - 本地开发：`npm run dev`
-- 生成离线音频：`npm run audio`（需要 Python 3 和 `ffmpeg`）
+- 生成离线音频：`npm run audio`（需要 Python 3 和 `ffmpeg`；只生成某一级：`npm run audio -- l02`）。谱例源文件是 `scores/` 下的 ABC，音频和拍点时间表都从它生成
 - 内容与规则检查：`npm run check`
+- 谱例与拍点时间表检查：`npm run scores`（不需要 `ffmpeg`）；单元测试：`npm run test:unit`；三项一起：`npm test`
 - 构建静态站点：`npm run build`
 - 无头浏览器冒烟检查：`npm run smoke`（先 build；用本机已装的 Chromium 时设 `CHROMIUM_PATH`）。交互组件用到 Web MIDI 的，外层加 `data-midi`，不支持时显示的退路加 `data-midi-fallback`，脚本会检查。
 

@@ -10,6 +10,8 @@ const fragmentSchema = z.object({
   year: z.string().optional(),
   note: z.string().optional(),
   audio: z.string().optional(),
+  /** score source under scores/ (ABC), for `pd` fragments only (checked) */
+  score: z.string().optional(),
 });
 
 const lessons = defineCollection({

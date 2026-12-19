@@ -1,0 +1,14 @@
+%abc-2.1
+% 拉德茨基进行曲（Op. 228）主题，第 5–12 小节，结尾落在第 13 小节第一个音。只取右手旋律。
+% 依据首版钢琴谱自己打谱：Wien: Tobias Haslinger, 1848, Plate T.H. 10,996（IMSLP #322630，公共版权扫描）。
+% 原谱拍号为 C，只写 "Marcia"，没有节拍器记号；Q: 是合成用的速度。
+X:1
+T:Radetzky-Marsch, Op. 228 (Hauptthema, T. 5-13)
+C:Johann Strauss I (1804-1849)
+S:Erstausgabe, Wien: Tobias Haslinger 1848, Pl. T.H. 10,996
+M:C
+L:1/8
+Q:1/4=112
+K:D
+.f z {g}.f.^e .f z {g}.f.e | .f z .=e z .d z {g}.f.^e | .f z {g}.f.^e .f z {g}.f.e | .f z .b z .a z .a.f |
+.g z .b z .a z .a.e | .f z .b z .a z .a.f | .e z !>!c'2 .d z !>!b2 | .c z (a^g) .a.b.a.=g | f2 z2 z4 |]

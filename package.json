@@ -7,13 +7,15 @@
     "doc": "docs"
   },
   "scripts": {
-    "test": "npm run check",
+    "test": "npm run check && npm run test:unit && npm run scores",
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
     "audio": "python3 scripts/render-audio.py",
     "check": "node scripts/check-content.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "test:unit": "node --test 'tests/*.test.mjs'",
+    "scores": "python3 scripts/render-audio.py --check"
   },
   "repository": {
     "type": "git",

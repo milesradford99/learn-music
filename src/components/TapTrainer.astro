@@ -1,0 +1,588 @@
+---
+/**
+ * Metronome + tap-along scoring with latency calibration.
+ * Modes: follow (tap with the clicks) and fade (clicks stop, keep the pulse yourself).
+ * Scoring lives in src/lib/tap-analysis.js.
+ */
+interface Props {
+  id?: string;
+  bpm?: number;
+}
+
+const { id = 'tap-trainer', bpm = 100 } = Astro.props;
+---
+
+<section class="tap-box" data-tap-trainer id={id} aria-label="节拍器与跟拍练习">
+  <p class="tap-prompt">
+    <strong>注意听：</strong>先数 4 下预备，第 5 下起跟着「嗒」拍。手落下的那一刻，要和「嗒」重合。
+  </p>
+
+  <div class="tap-settings">
+    <div class="tap-row">
+      <label for={`${id}-bpm`}>速度</label>
+      <input id={`${id}-bpm`} class="music-slider" type="range" min="60" max="160" step="1" value={bpm} data-in="bpm" />
+      <output for={`${id}-bpm`} data-out="bpm">每分钟 {bpm} 拍</output>
+    </div>
+    <fieldset class="tap-mode">
+      <legend>练法</legend>
+      <label><input type="radio" name={`${id}-mode`} value="follow" checked /> 跟着节拍器拍（4 下预备 + 16 下）</label>
+      <label><input type="radio" name={`${id}-mode`} value="fade" /> 节拍器渐隐：响 8 下后停，自己接着拍 16 下</label>
+    </fieldset>
+  </div>
+
+  <div class="tap-controls">
+    <button type="button" class="btn btn-primary" data-action="start">开始</button>
+    <button type="button" class="btn" data-action="stop" disabled>停止</button>
+    <button type="button" class="btn" data-action="calibrate">校准延迟</button>
+  </div>
+
+  <div class="tap-stage">
+    <span class="tap-lamp" data-out="lamp" aria-hidden="true"></span>
+    <button type="button" class="tap-pad" data-action="tap" disabled>
+      拍<span class="tap-pad-hint">点这里，或按空格键</span>
+    </button>
+  </div>
+
+  <p class="tap-status" data-out="status" aria-live="polite">选好速度和练法，点「开始」。</p>
+
+  <div class="tap-result" data-out="result" hidden>
+    <svg class="tap-plot" viewBox="0 0 640 170" role="img" aria-label="每一下拍手的时间" data-out="plot"></svg>
+    <p class="tap-result-text" data-out="result-text"></p>
+  </div>
+
+  <p class="tap-calib" data-out="calib">延迟校准：还没有校准。</p>
+  <details class="tap-why">
+    <summary>为什么要校准延迟</summary>
+    <p>
+      声音从电脑走到耳朵要花时间：有线耳机或外放通常只有几十毫秒，蓝牙耳机可能有几百毫秒。不校准的话，拍得正好也会被判成拖拍。点「校准延迟」，跟着 4 下预备之后的 12 下「嗒」拍，页面取平均偏差，以后自动扣掉。结果只存在这个浏览器里，换耳机就重新校准一次。
+    </p>
+  </details>
+</section>
+
+<script>
+  import { summarizeFollow, analyzeFade, calibrate } from '../lib/tap-analysis.js';
+
+  const STORAGE_KEY = 'learn-music:tap-latency-ms';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  type Kind = 'follow' | 'fade' | 'calibrate';
+  interface Session {
+    kind: Kind;
+    interval: number;
+    clicks: number[]; // every beat time, audible or not
+    audible: number; // how many of them sound
+    scoredFrom: number; // index of the first beat that counts
+    taps: number[];
+    nodes: AudioScheduledSourceNode[];
+    timer: number;
+  }
+
+  function readLatency(): number | null {
+    try {
+      const v = localStorage.getItem(STORAGE_KEY);
+      return v === null ? null : Number(v);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeLatency(ms: number) {
+    try {
+      localStorage.setItem(STORAGE_KEY, String(ms));
+    } catch {
+      /* private mode: keep it for this visit only */
+    }
+  }
+
+  function initTapTrainer(root: HTMLElement) {
+    const $ = <T extends Element>(sel: string) => root.querySelector<T>(sel)!;
+    const slider = $<HTMLInputElement>('[data-in="bpm"]');
+    const bpmOut = $<HTMLOutputElement>('[data-out="bpm"]');
+    const startBtn = $<HTMLButtonElement>('[data-action="start"]');
+    const stopBtn = $<HTMLButtonElement>('[data-action="stop"]');
+    const calBtn = $<HTMLButtonElement>('[data-action="calibrate"]');
+    const pad = $<HTMLButtonElement>('[data-action="tap"]');
+    const lamp = $<HTMLElement>('[data-out="lamp"]');
+    const status = $<HTMLElement>('[data-out="status"]');
+    const result = $<HTMLElement>('[data-out="result"]');
+    const plot = $<SVGSVGElement>('[data-out="plot"]');
+    const resultText = $<HTMLElement>('[data-out="result-text"]');
+    const calibOut = $<HTMLElement>('[data-out="calib"]');
+
+    let ctx: AudioContext | null = null;
+    let session: Session | null = null;
+    let latencyMs = readLatency();
+    let sessionLatency = 0;
+
+    function showCalibration() {
+      calibOut.textContent =
+        latencyMs === null
+          ? '延迟校准：还没有校准。'
+          : `延迟校准：${latencyMs >= 0 ? '+' : ''}${latencyMs} 毫秒（已自动扣掉；存在这个浏览器里）。`;
+    }
+    showCalibration();
+
+    function updateBpm() {
+      bpmOut.textContent = `每分钟 ${slider.value} 拍`;
+      slider.style.setProperty('--attr-min', slider.min);
+      slider.style.setProperty('--attr-max', slider.max);
+      slider.style.setProperty('--control-value', slider.value);
+    }
+    slider.addEventListener('input', updateBpm);
+    updateBpm();
+
+    function audio(): AudioContext {
+      if (!ctx) {
+        const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        ctx = new Ctor({ latencyHint: 'interactive' });
+      }
+      if (ctx.state === 'suspended') void ctx.resume();
+      return ctx;
+    }
+
+    // The same tick as scripts/render-audio.py: every click identical, no accents.
+    function scheduleClick(ac: AudioContext, t: number): AudioScheduledSourceNode[] {
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.5, t + 0.0015);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.045);
+      g.connect(ac.destination);
+      return [
+        [1760, 1],
+        [2650, 0.45],
+      ].map(([f, w]) => {
+        const o = ac.createOscillator();
+        const og = ac.createGain();
+        o.frequency.value = f;
+        og.gain.value = w;
+        o.connect(og).connect(g);
+        o.start(t);
+        o.stop(t + 0.05);
+        return o;
+      });
+    }
+
+    // Context time that was being heard when the event happened.
+    function eventToAudioTime(ac: AudioContext, eventTimeStamp: number): number {
+      const ts = ac.getOutputTimestamp?.();
+      if (ts && ts.contextTime && ts.performanceTime) {
+        return ts.contextTime + (eventTimeStamp - ts.performanceTime) / 1000;
+      }
+      const lat = ac.outputLatency || ac.baseLatency || 0;
+      return ac.currentTime - (performance.now() - eventTimeStamp) / 1000 - lat;
+    }
+
+    function begin(kind: Kind) {
+      const ac = audio();
+      const bpm = kind === 'calibrate' ? 90 : Number(slider.value);
+      const interval = 60 / bpm;
+      const plan = {
+        follow: { total: 20, audible: 20, scoredFrom: 4 },
+        fade: { total: 8 + 16, audible: 8, scoredFrom: 8 },
+        calibrate: { total: 16, audible: 16, scoredFrom: 4 },
+      }[kind];
+      const t0 = ac.currentTime + 0.35;
+      const clicks = Array.from({ length: plan.total }, (_, i) => t0 + i * interval);
+      const nodes = clicks.slice(0, plan.audible).flatMap((t) => scheduleClick(ac, t));
+      sessionLatency = kind === 'calibrate' ? 0 : (latencyMs ?? 0) / 1000;
+      session = { kind, interval, clicks, audible: plan.audible, scoredFrom: plan.scoredFrom, taps: [], nodes, timer: 0 };
+      session.timer = window.setInterval(tick, 25);
+      result.hidden = true;
+      startBtn.disabled = calBtn.disabled = slider.disabled = true;
+      root.querySelectorAll<HTMLInputElement>('input[type="radio"]').forEach((r) => (r.disabled = true));
+      stopBtn.disabled = pad.disabled = false;
+      pad.focus({ preventScroll: true });
+      status.textContent =
+        kind === 'calibrate' ? '校准：先听 4 下，然后跟着拍 12 下。' : kind === 'fade' ? '先听 4 下，然后跟着拍；「嗒」停了也别停。' : '先听 4 下预备，第 5 下开始拍。';
+    }
+
+    function end(message?: string) {
+      if (!session) return;
+      window.clearInterval(session.timer);
+      session.nodes.forEach((n) => {
+        try {
+          n.stop();
+        } catch {
+          /* already stopped */
+        }
+      });
+      const s = session;
+      session = null;
+      lamp.classList.remove('is-on');
+      startBtn.disabled = calBtn.disabled = slider.disabled = false;
+      root.querySelectorAll<HTMLInputElement>('input[type="radio"]').forEach((r) => (r.disabled = false));
+      stopBtn.disabled = pad.disabled = true;
+      if (message) {
+        status.textContent = message;
+        return;
+      }
+      report(s);
+    }
+
+    function tick() {
+      if (!session || !ctx) return;
+      const s = session;
+      const now = ctx.currentTime;
+      // lamp: flashes with audible clicks only
+      const lastAudible = s.clicks[s.audible - 1];
+      const i = s.clicks.findIndex((t, k) => k < s.audible && now >= t && now < t + 0.12);
+      lamp.classList.toggle('is-on', i >= 0);
+      if (s.kind === 'fade' && now > lastAudible + s.interval * 0.5) {
+        const own = s.taps.filter((t) => t >= s.clicks[s.scoredFrom] - s.interval * 0.45).length;
+        status.textContent = `「嗒」停了，自己接着拍：${Math.min(own, 16)} / 16`;
+        if (own >= 16 || now > s.clicks[s.scoredFrom] + 16 * s.interval * 1.6) end();
+      } else if (s.kind !== 'fade' && now > s.clicks[s.clicks.length - 1] + s.interval * 0.6) {
+        end();
+      }
+    }
+
+    function tap(eventTimeStamp: number) {
+      if (!session || !ctx) return;
+      session.taps.push(eventToAudioTime(ctx, eventTimeStamp) - sessionLatency);
+      pad.classList.remove('is-hit');
+      void pad.offsetWidth;
+      pad.classList.add('is-hit');
+    }
+
+    pad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      tap(e.timeStamp);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (!session || e.code !== 'Space' || e.repeat) return;
+      e.preventDefault();
+      tap(e.timeStamp);
+    });
+    document.addEventListener('keyup', (e) => {
+      if (session && e.code === 'Space') e.preventDefault();
+    });
+
+    startBtn.addEventListener('click', () => {
+      const mode = root.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value === 'fade' ? 'fade' : 'follow';
+      begin(mode);
+    });
+    calBtn.addEventListener('click', () => begin('calibrate'));
+    stopBtn.addEventListener('click', () => end('已停止。'));
+
+    // ---------- results ----------
+    function svg(tag: string, attrs: Record<string, string | number>, text?: string) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      if (text) el.textContent = text;
+      plot.appendChild(el);
+      return el;
+    }
+
+    function ms(n: number) {
+      return `${Math.abs(n)} 毫秒`;
+    }
+
+    function report(s: Session) {
+      plot.replaceChildren();
+      const scored = s.clicks.slice(s.scoredFrom);
+
+      if (s.kind === 'calibrate') {
+        const c = calibrate(scored, s.taps, s.interval);
+        if (c.ok) {
+          latencyMs = c.latencyMs;
+          writeLatency(c.latencyMs);
+          showCalibration();
+          status.textContent = `校准好了：跟着「嗒」拍时，你平均${c.latencyMs >= 0 ? '晚' : '早'} ${Math.abs(c.latencyMs)} 毫秒（设备延迟加上手的习惯），以后自动扣掉。`;
+        } else if (c.reason === 'few') {
+          status.textContent = `只对上了 ${c.count} 下，至少要 8 下。再校准一次。`;
+        } else {
+          status.textContent = `这次拍得忽前忽后（偏差约 ±${c.sdMs} 毫秒），结果不可靠，没有保存。再校准一次。`;
+        }
+        return;
+      }
+
+      result.hidden = false;
+      const W = 640;
+      const left = 44;
+      const right = W - 14;
+
+      if (s.kind === 'follow') {
+        const r = summarizeFollow(scored, s.taps, s.interval);
+        // y: offset in ms, ±200 around the centre line
+        const cy = 85;
+        const scale = 70 / 200;
+        svg('line', { x1: left, x2: right, y1: cy, y2: cy, class: 'plot-axis' });
+        svg('text', { x: 4, y: cy + 4, class: 'plot-label' }, '准');
+        svg('text', { x: 4, y: cy - 62, class: 'plot-label' }, '早');
+        svg('text', { x: 4, y: cy + 70, class: 'plot-label' }, '晚');
+        r.pairs.forEach((p, i) => {
+          const x = left + ((i + 0.5) / r.pairs.length) * (right - left);
+          if (p.offset === null) {
+            svg('circle', { cx: x, cy: cy, r: 5, class: 'plot-miss' });
+            return;
+          }
+          const off = Math.max(-200, Math.min(200, p.offset * 1000));
+          const cls = Math.abs(off) <= 40 ? 'plot-good' : Math.abs(off) <= 90 ? 'plot-ok' : 'plot-bad';
+          svg('line', { x1: x, x2: x, y1: cy, y2: cy + off * scale, class: 'plot-stem' });
+          svg('circle', { cx: x, cy: cy + off * scale, r: 5, class: cls });
+        });
+        if (r.hits < 4) {
+          resultText.textContent = `${r.total} 下里只对上了 ${r.hits} 下。手落下的那一刻要正好碰上「嗒」，再试一次。`;
+        } else {
+          const side = r.meanMs! > 15 ? `平均比「嗒」晚 ${ms(r.meanMs!)}` : r.meanMs! < -15 ? `平均比「嗒」早 ${ms(r.meanMs!)}` : '平均几乎正好落在「嗒」上';
+          const steady = r.sdMs! <= 30 ? '每一下都很稳' : r.sdMs! <= 60 ? '有时早、有时晚' : '忽早忽晚，还没跟住';
+          resultText.textContent = `${r.total} 下里对上了 ${r.hits} 下，${side}；每一下的偏差大约在 ±${r.sdMs} 毫秒里晃，${steady}。`;
+        }
+        status.textContent = '完成。图里越靠近中间那条线，越准。';
+        return;
+      }
+
+      // fade
+      const silentFrom = s.clicks[s.scoredFrom];
+      const f = analyzeFade(s.taps, silentFrom, s.interval, 16);
+      status.textContent = '完成。灰色竖线是「嗒」本该响的地方，圆点是你拍的。';
+      if (!f.enough) {
+        resultText.textContent = `「嗒」停了以后只拍了 ${f.count} 下，至少要 4 下才能看出快慢。再试一次。`;
+        return;
+      }
+      const span = Math.max(16 * s.interval, f.taps[f.taps.length - 1] - silentFrom + s.interval);
+      const x = (t: number) => left + ((t - silentFrom + s.interval * 0.5) / (span + s.interval)) * (right - left);
+      for (let k = 0; k < 16; k++) {
+        const t = silentFrom + k * s.interval;
+        svg('line', { x1: x(t), x2: x(t), y1: 40, y2: 130, class: 'plot-grid' });
+      }
+      svg('text', { x: 4, y: 64, class: 'plot-label' }, '嗒');
+      svg('text', { x: 4, y: 112, class: 'plot-label' }, '你');
+      f.taps.forEach((t) => svg('circle', { cx: x(t), cy: 106, r: 5, class: 'plot-good' }));
+      const pace =
+        Math.abs(f.tempoChangePct) <= 2
+          ? `和节拍器几乎一样快（每分钟 ${f.bpm} 拍）`
+          : f.tempoChangePct > 0
+            ? `每分钟 ${f.bpm} 拍，比节拍器快 ${f.tempoChangePct}%`
+            : `每分钟 ${f.bpm} 拍，比节拍器慢 ${-f.tempoChangePct}%`;
+      const drift =
+        Math.abs(f.aheadMs) < 60
+          ? '最后一下几乎还落在「嗒」该响的地方'
+          : f.aheadMs > 0
+            ? `最后一下比「嗒」该响的时候早了 ${ms(f.aheadMs)}`
+            : `最后一下比「嗒」该响的时候晚了 ${ms(f.aheadMs)}`;
+      const trend =
+        Math.abs(f.accelerationPct) <= 2 ? '' : f.accelerationPct > 0 ? `后半段比前半段又快了 ${f.accelerationPct}%。` : `后半段比前半段慢了 ${-f.accelerationPct}%。`;
+      resultText.textContent = `「嗒」停了以后你拍了 ${f.count} 下：${pace}；${drift}。${trend}`;
+    }
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-tap-trainer]').forEach(initTapTrainer);
+</script>
+
+<style>
+  .tap-box {
+    margin-block: 1.5rem;
+    padding: 1.15rem 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .tap-prompt {
+    margin: 0 0 0.85rem;
+    font-size: 0.94rem;
+  }
+
+  .tap-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 0.85rem;
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+
+  .tap-row output {
+    font-family: var(--font-mono);
+    color: var(--text);
+    min-inline-size: 7.5em;
+    text-align: end;
+  }
+
+  .tap-mode {
+    margin: 0.85rem 0 0;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.9rem;
+  }
+
+  .tap-mode legend {
+    padding: 0 0.3rem;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .tap-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-block-start: 0.85rem;
+  }
+
+  .tap-stage {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-block-start: 0.9rem;
+  }
+
+  .tap-lamp {
+    flex: none;
+    inline-size: 1.4rem;
+    block-size: 1.4rem;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    background: var(--surface-muted);
+  }
+
+  .tap-lamp.is-on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .tap-pad {
+    flex: 1;
+    min-block-size: 5.5rem;
+    border-radius: var(--radius);
+    border: 2px dashed var(--border);
+    background: var(--surface-muted);
+    color: var(--text);
+    font: inherit;
+    font-size: 1.4rem;
+    font-weight: 700;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    cursor: pointer;
+    touch-action: manipulation;
+    user-select: none;
+  }
+
+  .tap-pad:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  .tap-pad:not(:disabled) {
+    border-style: solid;
+    border-color: var(--teal);
+  }
+
+  .tap-pad.is-hit {
+    animation: tap-hit 0.16s ease-out;
+  }
+
+  @keyframes tap-hit {
+    from {
+      background: var(--teal-soft);
+    }
+  }
+
+  .tap-pad-hint {
+    font-size: 0.78rem;
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+
+  .tap-status {
+    margin: 0.75rem 0 0;
+    padding: 0.55rem 0.8rem;
+    border-radius: 8px;
+    font-size: 0.9rem;
+    background: var(--surface-muted);
+  }
+
+  .tap-result {
+    margin-block-start: 0.75rem;
+  }
+
+  .tap-plot {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-muted);
+  }
+
+  .tap-plot :global(.plot-axis) {
+    stroke: var(--teal);
+    stroke-width: 1.5;
+  }
+
+  .tap-plot :global(.plot-grid) {
+    stroke: var(--text-muted);
+    stroke-width: 1.5;
+    opacity: 0.45;
+  }
+
+  .tap-plot :global(.plot-stem) {
+    stroke: var(--border);
+    stroke-width: 2;
+  }
+
+  .tap-plot :global(.plot-label) {
+    fill: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .tap-plot :global(.plot-good) {
+    fill: var(--teal);
+  }
+
+  .tap-plot :global(.plot-ok) {
+    fill: var(--text-muted);
+  }
+
+  .tap-plot :global(.plot-bad) {
+    fill: var(--accent);
+  }
+
+  .tap-plot :global(.plot-miss) {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    stroke-dasharray: 2 2;
+  }
+
+  .tap-result-text {
+    margin: 0.55rem 0 0;
+    font-size: 0.92rem;
+  }
+
+  .tap-calib {
+    margin: 0.85rem 0 0;
+    font-size: 0.84rem;
+    color: var(--text-muted);
+  }
+
+  .tap-why {
+    margin-block-start: 0.4rem;
+    font-size: 0.84rem;
+    color: var(--text-muted);
+  }
+
+  .tap-why summary {
+    cursor: pointer;
+  }
+
+  .tap-why p {
+    margin: 0.5rem 0 0;
+  }
+
+  @media (max-width: 560px) {
+    .tap-row {
+      grid-template-columns: 1fr;
+    }
+
+    .tap-row output {
+      text-align: start;
+    }
+  }
+</style>

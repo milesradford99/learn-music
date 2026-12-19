@@ -35,6 +35,12 @@ jobs:
       - name: Run content checks
         run: npm run check
 
+      - name: Check score sources and beat timetables
+        run: npm run scores
+
+      - name: Unit tests
+        run: npm run test:unit
+
       - name: Build static site
         run: npm run build
 
